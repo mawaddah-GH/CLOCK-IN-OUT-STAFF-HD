@@ -47,6 +47,9 @@
   .punch{display:block;width:100%;margin-top:22px;border:0;border-radius:999px;padding:18px;font:700 20px var(--serif);cursor:pointer;background:var(--navy);color:#fff;box-shadow:0 0 0 4px var(--gold-soft)}
   .punch.out{background:var(--gold);color:var(--navy-deep);box-shadow:0 0 0 4px var(--navy)}
   .punch:disabled{opacity:.55;cursor:wait}
+  .pause{display:block;width:100%;margin-top:12px;border:2px solid var(--navy);border-radius:999px;padding:13px;font:600 17px var(--sans);cursor:pointer;background:#fff;color:var(--navy)}
+  .pause:disabled{opacity:.55;cursor:wait}
+  .status.paused{border-left-color:#d08a1f;background:#fff8ec}
   .msg{min-height:1.5em;margin:12px 0 0;font-weight:600}
   .msg.bad{color:var(--bad)} .msg.good{color:#2f6b3a}
 
@@ -107,6 +110,13 @@
       <label for="link">Pautan hasil kerja <span class="hint">(Drive / Canva, kalau ada)</span></label>
       <input id="link" type="url" placeholder="https://">
       <button class="punch out" id="btnOut">Clock out</button>
+      <button class="pause" id="btnPause">❚❚ Berhenti sekejap</button>
+      <p class="hint" style="margin:8px 0 0">Tekan bila perlu buat urusan lain (makan, mandi, tolong mama, jaga anak saudara). Masa berhenti tak dikira.</p>
+    </div>
+
+    <div id="pauseForm" hidden>
+      <button class="punch" id="btnResume">▶ Sambung kerja</button>
+      <button class="link" id="btnEndDay" style="display:block;margin:14px auto 0">Dah habis kerja hari ini</button>
     </div>
 
     <p class="msg" id="msg" role="status"></p>
@@ -155,7 +165,7 @@ function tick(){
 setInterval(tick,1000); tick();
 
 function say(t, kind){ const m=$('msg'); m.textContent=t||''; m.className='msg'+(kind?' '+kind:''); }
-function busy(on){ ['btnIn','btnOut'].forEach(id=>$(id).disabled=on); }
+function busy(on){ ['btnIn','btnOut','btnPause','btnResume'].forEach(id=>$(id).disabled=on); }
 
 async function api(body){
   if (SCRIPT_URL.startsWith('PASTE')) throw new Error('SCRIPT_URL belum ditetapkan.');
@@ -167,6 +177,17 @@ async function api(body){
   return data;
 }
 
+/* Berhenti / Sambung — sah untuk hari yang sama sahaja */
+const todayKey = () => new Date().toLocaleDateString('en-CA');
+function getPause(){
+  try{
+    const p = JSON.parse(store.get('pause')||'null');
+    if (p && p.day!==todayKey()){ store.del('pause'); store.del('draft'); return null; }  // hari lain: luput
+    return p;
+  }catch(e){ return null }
+}
+function setPause(p){ p ? store.set('pause', JSON.stringify(p)) : store.del('pause'); }
+
 function render(s){
   openSince = s.open ? new Date(s.open.in) : null;
   $('status').classList.toggle('on', !!openSince);
@@ -174,12 +195,21 @@ function render(s){
     $('stTitle').textContent = 'Sedang bekerja';
     $('stSub').innerHTML = 'Sejak '+fmtHM(openSince)+' — <span class="elapsed" id="elapsed"></span>'+(s.open.project?'<br>'+s.open.project:'');
     if (s.open.project) $('project').value = s.open.project;
-  } else {
+  }
+  const pause = openSince ? null : getPause();
+  if (openSince) setPause(null);
+  $('status').classList.toggle('paused', !!pause);
+  if (pause){
+    $('stTitle').textContent = 'Berhenti sekejap';
+    $('stSub').textContent = 'Sejak '+fmtHM(new Date(pause.since))+(pause.project?' · '+pause.project:'')+'. Tekan Sambung bila mula semula.';
+  } else if (!openSince){
     $('stTitle').textContent = 'Belum clock in';
     $('stSub').textContent = 'Pilih projek dan tekan Clock in bila mula.';
   }
-  $('inForm').hidden = !!openSince;
+  $('inForm').hidden = !!openSince || !!pause;
   $('outForm').hidden = !openSince;
+  $('pauseForm').hidden = !pause;
+  if (openSince && !$('task').value) $('task').value = store.get('draft')||'';
   $('month').textContent = (s.monthHours||0).toFixed(1)+' j';
   const log = $('log'); log.innerHTML='';
   if (!s.recent.length){ log.innerHTML='<li class="empty">Belum ada rekod. Clock in pertama akan muncul di sini.</li>'; }
@@ -218,10 +248,37 @@ $('btnOut').onclick = async ()=>{
   busy(true); say('Merekod…');
   try{
     render(await api({action:'out',name:me.name,pin:me.pin,task,link:$('link').value.trim(),project:$('project').value}));
-    $('task').value=''; $('link').value=''; say('Clock out direkod. Terima kasih!','good');
+    $('task').value=''; $('link').value=''; store.del('draft'); setPause(null); say('Clock out direkod. Terima kasih!','good');
   } catch(e){ say(e.message,'bad'); }
   busy(false);
 };
+
+$('task').addEventListener('input', ()=> store.set('draft', $('task').value));
+
+$('btnPause').onclick = async ()=>{
+  const typed = $('task').value.trim();
+  const task = (typed ? typed+' ' : '') + '[berhenti sekejap — bersambung]';
+  const project = $('project').value;
+  busy(true); say('Merekod…');
+  try{
+    store.set('draft', $('task').value);
+    setPause({day:todayKey(), since:new Date().toISOString(), project});
+    render(await api({action:'out',name:me.name,pin:me.pin,task,link:$('link').value.trim(),project}));
+    say('Masa berhenti. Jumpa lagi bila sambung!','good');
+  } catch(e){ setPause(null); say(e.message,'bad'); }
+  busy(false);
+};
+$('btnResume').onclick = async ()=>{
+  const p = getPause();
+  busy(true); say('Merekod…');
+  try{
+    if (p && p.project) $('project').value = p.project;
+    render(await api({action:'in',name:me.name,pin:me.pin,project:(p&&p.project)||$('project').value}));
+    say('Disambung. Selamat bekerja!','good');
+  } catch(e){ say(e.message,'bad'); }
+  busy(false);
+};
+$('btnEndDay').onclick = ()=>{ setPause(null); store.del('draft'); $('task').value=''; load(); say('Baik, jumpa esok!','good'); };
 
 $('sSave').onclick = ()=>{
   const n=$('sName').value.trim(), p=$('sPin').value.trim();
